@@ -12,7 +12,7 @@ import time
 import hashlib
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-from urllib.parse import urljoin
+from urllib.parse import quote_plus, urljoin
 import requests
 from bs4 import BeautifulSoup
 import transmission_rpc
@@ -75,49 +75,56 @@ class DistroTorrentFinder:
         raise NotImplementedError
 
 
-class CentOSTorrentFinder(DistroTorrentFinder):
-    """Find latest CentOS Stream torrent from LinuxTracker.org."""
-    
-    def __init__(self):
-        super().__init__("CentOS")
-        # CentOS no longer provides official torrents, use LinuxTracker as source
-        self.base_url = "https://linuxtracker.org/index.php?page=torrents&search=centos+stream+9&order=3&by=2"
-        
+class LinuxTrackerFinder(DistroTorrentFinder):
+    """Base for finders that scrape LinuxTracker.org search results.
+
+    Results are listed newest first as
+    <a class="torrent-name" href="/torrents/<infohash>/">Name</a>, and the
+    .torrent file is served from /torrents/<infohash>/download/.
+    """
+
+    BASE = "https://linuxtracker.org"
+
+    def __init__(self, name: str, query: str):
+        super().__init__(name)
+        self.base_url = f"{self.BASE}/torrents/?q={quote_plus(query)}"
+
+    def matches(self, title: str) -> bool:
+        """Return True if the lower-cased torrent name is the one we want."""
+        raise NotImplementedError
+
     def get_latest_torrent_url(self) -> Optional[str]:
         try:
-            # Note: CentOS official mirrors no longer provide .torrent files
-            # We use LinuxTracker.org as a community source for CentOS torrents
-            
             response = requests.get(self.base_url, timeout=30)
             if response.status_code != 200:
-                logger.warning("Could not access LinuxTracker for CentOS torrents")
+                logger.warning(f"Could not access LinuxTracker for {self.name} torrents")
                 return None
-            
+
             soup = BeautifulSoup(response.text, 'html.parser')
-            
-            # Look for CentOS Stream 9 x86_64 DVD torrent (most recent)
-            # Find all torrent detail links
-            for link in soup.find_all('a', href=True):
+
+            for link in soup.select('a.torrent-name[href]'):
+                title = link.get_text(strip=True)
                 href = str(link['href'])
-                title = str(link.get('title', ''))
-                
-                # Look for x86_64 DVD1 torrents for Stream 9
-                if ('CentOS-Stream-9' in title and 
-                    'x86_64-dvd1.iso' in title and
-                    'torrent-details' in href):
-                    
-                    # Extract the torrent ID from the details link
-                    if 'id=' in href:
-                        torrent_id = href.split('id=')[1].split('&')[0]
-                        # Construct download URL (use download.php, not downloadcheck)
-                        torrent_url = f"https://linuxtracker.org/download.php?id={torrent_id}"
-                        logger.info(f"Found CentOS torrent on LinuxTracker: {title}")
-                        return torrent_url
-                        
+                if self.matches(title.lower()) and href.startswith('/torrents/'):
+                    torrent_url = f"{self.BASE}{href.rstrip('/')}/download/"
+                    logger.info(f"Found {self.name} torrent on LinuxTracker: {title}")
+                    return torrent_url
+
         except Exception as e:
-            logger.error(f"Error finding CentOS torrent: {e}")
-        
+            logger.error(f"Error finding {self.name} torrent: {e}")
+
         return None
+
+
+class CentOSTorrentFinder(LinuxTrackerFinder):
+    """Find latest CentOS Stream 9 x86_64 DVD torrent from LinuxTracker.org."""
+
+    def __init__(self):
+        super().__init__("CentOS", "centos stream 9")
+
+    def matches(self, title: str) -> bool:
+        return ('centos stream 9' in title.replace('-', ' ') and
+                'x86_64' in title and 'dvd1' in title)
 
 
 class DebianTorrentFinder(DistroTorrentFinder):
@@ -285,44 +292,15 @@ class RaspberryPiOSTorrentFinder(DistroTorrentFinder):
         return None
 
 
-class LinuxMintTorrentFinder(DistroTorrentFinder):
-    """Find latest Linux Mint torrent from LinuxTracker.org."""
-    
+class LinuxMintTorrentFinder(LinuxTrackerFinder):
+    """Find latest Linux Mint Cinnamon 64-bit torrent from LinuxTracker.org."""
+
     def __init__(self):
-        super().__init__("Linux Mint")
-        self.base_url = "https://linuxtracker.org/index.php?page=torrents&search=mint+cinnamon&order=3&by=2"
-        
-    def get_latest_torrent_url(self) -> Optional[str]:
-        try:
-            response = requests.get(self.base_url, timeout=30)
-            if response.status_code != 200:
-                logger.warning("Could not access LinuxTracker for Linux Mint torrents")
-                return None
-            
-            soup = BeautifulSoup(response.text, 'html.parser')
-            
-            # Look for Linux Mint Cinnamon x86_64 torrent (most popular edition)
-            for link in soup.find_all('a', href=True):
-                href = str(link['href'])
-                title = str(link.get('title', ''))
-                
-                # Look for Cinnamon edition (flagship), excluding beta releases
-                if ('linuxmint' in title.lower() and 
-                    'cinnamon' in title.lower() and
-                    ('64bit' in title.lower() or '64-bit' in title.lower()) and
-                    'beta' not in title.lower() and
-                    'torrent-details' in href):
-                    
-                    if 'id=' in href:
-                        torrent_id = href.split('id=')[1].split('&')[0]
-                        torrent_url = f"https://linuxtracker.org/download.php?id={torrent_id}"
-                        logger.info(f"Found Linux Mint torrent: {torrent_url}")
-                        return torrent_url
-                        
-        except Exception as e:
-            logger.error(f"Error finding Linux Mint torrent: {e}")
-        
-        return None
+        super().__init__("Linux Mint", "linuxmint")
+
+    def matches(self, title: str) -> bool:
+        return (('linuxmint' in title or 'linux mint' in title) and 'cinnamon' in title and
+                ('64bit' in title or '64-bit' in title) and 'beta' not in title)
 
 
 class FedoraTorrentFinder(DistroTorrentFinder):
@@ -371,268 +349,78 @@ class FedoraTorrentFinder(DistroTorrentFinder):
         return None
 
 
-class PopOSTorrentFinder(DistroTorrentFinder):
-    """Find latest Pop!_OS torrent from LinuxTracker.org."""
-    
+class PopOSTorrentFinder(LinuxTrackerFinder):
+    """Find latest Pop!_OS AMD64/Intel torrent from LinuxTracker.org."""
+
     def __init__(self):
-        super().__init__("Pop!_OS")
-        self.base_url = "https://linuxtracker.org/index.php?page=torrents&search=pop+os&order=3&by=2"
-        
-    def get_latest_torrent_url(self) -> Optional[str]:
-        try:
-            response = requests.get(self.base_url, timeout=30)
-            if response.status_code != 200:
-                logger.warning("Could not access LinuxTracker for Pop!_OS torrents")
-                return None
-            
-            soup = BeautifulSoup(response.text, 'html.parser')
-            
-            # Look for Pop!_OS AMD64/Intel torrent
-            for link in soup.find_all('a', href=True):
-                href = str(link['href'])
-                title = str(link.get('title', ''))
-                
-                if ('pop' in title.lower() and 
-                    ('amd64' in title.lower() or 'intel' in title.lower()) and
-                    'torrent-details' in href):
-                    
-                    if 'id=' in href:
-                        torrent_id = href.split('id=')[1].split('&')[0]
-                        torrent_url = f"https://linuxtracker.org/download.php?id={torrent_id}"
-                        logger.info(f"Found Pop!_OS torrent: {torrent_url}")
-                        return torrent_url
-                        
-        except Exception as e:
-            logger.error(f"Error finding Pop!_OS torrent: {e}")
-        
-        return None
+        super().__init__("Pop!_OS", "pop-os")
+
+    def matches(self, title: str) -> bool:
+        return (title.startswith('pop') and 'amd64' in title and
+                'nvidia' not in title)
 
 
-class RockyLinuxTorrentFinder(DistroTorrentFinder):
-    """Find latest Rocky Linux torrent from LinuxTracker.org."""
-    
+class RockyLinuxTorrentFinder(LinuxTrackerFinder):
+    """Find latest Rocky Linux x86_64 DVD torrent from LinuxTracker.org."""
+
     def __init__(self):
-        super().__init__("Rocky Linux")
-        self.base_url = "https://linuxtracker.org/index.php?page=torrents&search=rocky&order=3&by=2"
-        
-    def get_latest_torrent_url(self) -> Optional[str]:
-        try:
-            response = requests.get(self.base_url, timeout=30)
-            if response.status_code != 200:
-                logger.warning("Could not access LinuxTracker for Rocky Linux torrents")
-                return None
-            
-            soup = BeautifulSoup(response.text, 'html.parser')
-            
-            # Look for Rocky x86_64 DVD torrent (format: Rocky-10.1-x86_64-dvd1)
-            for link in soup.find_all('a', href=True):
-                href = str(link['href'])
-                title = str(link.get('title', ''))
-                
-                if ('rocky' in title.lower() and 
-                    'x86_64' in title.lower() and
-                    'dvd' in title.lower() and
-                    'torrent-details' in href):
-                    
-                    if 'id=' in href:
-                        torrent_id = href.split('id=')[1].split('&')[0]
-                        torrent_url = f"https://linuxtracker.org/download.php?id={torrent_id}"
-                        logger.info(f"Found Rocky Linux torrent: {torrent_url}")
-                        return torrent_url
-                        
-        except Exception as e:
-            logger.error(f"Error finding Rocky Linux torrent: {e}")
-        
-        return None
+        super().__init__("Rocky Linux", "rocky")
+
+    def matches(self, title: str) -> bool:
+        return 'rocky' in title and 'x86_64' in title and 'dvd' in title
 
 
-class AlmaLinuxTorrentFinder(DistroTorrentFinder):
-    """Find latest AlmaLinux torrent from LinuxTracker.org."""
-    
+class AlmaLinuxTorrentFinder(LinuxTrackerFinder):
+    """Find latest AlmaLinux x86_64 DVD torrent from LinuxTracker.org."""
+
     def __init__(self):
-        super().__init__("AlmaLinux")
-        self.base_url = "https://linuxtracker.org/index.php?page=torrents&search=almalinux&order=3&by=2"
-        
-    def get_latest_torrent_url(self) -> Optional[str]:
-        try:
-            response = requests.get(self.base_url, timeout=30)
-            if response.status_code != 200:
-                logger.warning("Could not access LinuxTracker for AlmaLinux torrents")
-                return None
-            
-            soup = BeautifulSoup(response.text, 'html.parser')
-            
-            # Look for AlmaLinux x86_64 DVD torrent
-            for link in soup.find_all('a', href=True):
-                href = str(link['href'])
-                title = str(link.get('title', ''))
-                
-                if ('almalinux' in title.lower() and 
-                    'x86_64' in title.lower() and
-                    ('dvd' in title.lower() or 'dvd1' in title.lower()) and
-                    'torrent-details' in href):
-                    
-                    if 'id=' in href:
-                        torrent_id = href.split('id=')[1].split('&')[0]
-                        torrent_url = f"https://linuxtracker.org/download.php?id={torrent_id}"
-                        logger.info(f"Found AlmaLinux torrent: {torrent_url}")
-                        return torrent_url
-                        
-        except Exception as e:
-            logger.error(f"Error finding AlmaLinux torrent: {e}")
-        
-        return None
+        super().__init__("AlmaLinux", "almalinux")
+
+    def matches(self, title: str) -> bool:
+        return ('almalinux' in title and 'x86_64' in title and 'dvd' in title and
+                'x86_64_v2' not in title and 'beta' not in title)
 
 
-class ManjaroTorrentFinder(DistroTorrentFinder):
-    """Find latest Manjaro torrent from LinuxTracker.org."""
-    
+class ManjaroTorrentFinder(LinuxTrackerFinder):
+    """Find latest Manjaro KDE torrent from LinuxTracker.org."""
+
     def __init__(self):
-        super().__init__("Manjaro")
-        self.base_url = "https://linuxtracker.org/index.php?page=torrents&search=manjaro+kde&order=3&by=2"
-        
-    def get_latest_torrent_url(self) -> Optional[str]:
-        try:
-            response = requests.get(self.base_url, timeout=30)
-            if response.status_code != 200:
-                logger.warning("Could not access LinuxTracker for Manjaro torrents")
-                return None
-            
-            soup = BeautifulSoup(response.text, 'html.parser')
-            
-            # Look for Manjaro KDE torrent (most popular edition)
-            # Note: Manjaro ISOs don't include architecture in the name
-            for link in soup.find_all('a', href=True):
-                href = str(link['href'])
-                title = str(link.get('title', ''))
-                
-                if ('manjaro' in title.lower() and 
-                    'kde' in title.lower() and
-                    'minimal' not in title.lower() and
-                    'rc' not in title.lower() and
-                    'torrent-details' in href):
-                    
-                    if 'id=' in href:
-                        torrent_id = href.split('id=')[1].split('&')[0]
-                        torrent_url = f"https://linuxtracker.org/download.php?id={torrent_id}"
-                        logger.info(f"Found Manjaro torrent: {torrent_url}")
-                        return torrent_url
-                        
-        except Exception as e:
-            logger.error(f"Error finding Manjaro torrent: {e}")
-        
-        return None
+        super().__init__("Manjaro", "manjaro kde")
+
+    def matches(self, title: str) -> bool:
+        return ('manjaro' in title and 'kde' in title and
+                'minimal' not in title and 'rc' not in title)
 
 
-class ElementaryOSTorrentFinder(DistroTorrentFinder):
+class ElementaryOSTorrentFinder(LinuxTrackerFinder):
     """Find latest elementary OS torrent from LinuxTracker.org."""
-    
+
     def __init__(self):
-        super().__init__("elementary OS")
-        self.base_url = "https://linuxtracker.org/index.php?page=torrents&search=elementary&order=3&by=2"
-        
-    def get_latest_torrent_url(self) -> Optional[str]:
-        try:
-            response = requests.get(self.base_url, timeout=30)
-            if response.status_code != 200:
-                logger.warning("Could not access LinuxTracker for elementary OS torrents")
-                return None
-            
-            soup = BeautifulSoup(response.text, 'html.parser')
-            
-            # Look for elementary OS torrent
-            for link in soup.find_all('a', href=True):
-                href = str(link['href'])
-                title = str(link.get('title', ''))
-                
-                if ('elementary' in title.lower() and 
-                    'torrent-details' in href and
-                    'beta' not in title.lower()):
-                    
-                    if 'id=' in href:
-                        torrent_id = href.split('id=')[1].split('&')[0]
-                        torrent_url = f"https://linuxtracker.org/download.php?id={torrent_id}"
-                        logger.info(f"Found elementary OS torrent: {torrent_url}")
-                        return torrent_url
-                        
-        except Exception as e:
-            logger.error(f"Error finding elementary OS torrent: {e}")
-        
-        return None
+        super().__init__("elementary OS", "elementary")
+
+    def matches(self, title: str) -> bool:
+        return ('elementary' in title and 'beta' not in title and
+                'arm64' not in title)
 
 
-class ZorinOSTorrentFinder(DistroTorrentFinder):
-    """Find latest Zorin OS torrent from LinuxTracker.org."""
-    
+class ZorinOSTorrentFinder(LinuxTrackerFinder):
+    """Find latest Zorin OS Core torrent from LinuxTracker.org."""
+
     def __init__(self):
-        super().__init__("Zorin OS")
-        self.base_url = "https://linuxtracker.org/index.php?page=torrents&search=zorin&order=3&by=2"
-        
-    def get_latest_torrent_url(self) -> Optional[str]:
-        try:
-            response = requests.get(self.base_url, timeout=30)
-            if response.status_code != 200:
-                logger.warning("Could not access LinuxTracker for Zorin OS torrents")
-                return None
-            
-            soup = BeautifulSoup(response.text, 'html.parser')
-            
-            # Look for Zorin OS Core torrent (free edition)
-            for link in soup.find_all('a', href=True):
-                href = str(link['href'])
-                title = str(link.get('title', ''))
-                
-                if ('zorin' in title.lower() and 
-                    'core' in title.lower() and
-                    '64' in title.lower() and
-                    'torrent-details' in href):
-                    
-                    if 'id=' in href:
-                        torrent_id = href.split('id=')[1].split('&')[0]
-                        torrent_url = f"https://linuxtracker.org/download.php?id={torrent_id}"
-                        logger.info(f"Found Zorin OS torrent: {torrent_url}")
-                        return torrent_url
-                        
-        except Exception as e:
-            logger.error(f"Error finding Zorin OS torrent: {e}")
-        
-        return None
+        super().__init__("Zorin OS", "zorin")
+
+    def matches(self, title: str) -> bool:
+        return 'zorin' in title and 'core' in title and '64' in title
 
 
-class EndeavourOSTorrentFinder(DistroTorrentFinder):
+class EndeavourOSTorrentFinder(LinuxTrackerFinder):
     """Find latest EndeavourOS torrent from LinuxTracker.org."""
-    
+
     def __init__(self):
-        super().__init__("EndeavourOS")
-        self.base_url = "https://linuxtracker.org/index.php?page=torrents&search=endeavouros&order=3&by=2"
-        
-    def get_latest_torrent_url(self) -> Optional[str]:
-        try:
-            response = requests.get(self.base_url, timeout=30)
-            if response.status_code != 200:
-                logger.warning("Could not access LinuxTracker for EndeavourOS torrents")
-                return None
-            
-            soup = BeautifulSoup(response.text, 'html.parser')
-            
-            # Look for EndeavourOS torrent
-            for link in soup.find_all('a', href=True):
-                href = str(link['href'])
-                title = str(link.get('title', ''))
-                
-                if ('endeavour' in title.lower() and 
-                    'torrent-details' in href):
-                    
-                    if 'id=' in href:
-                        torrent_id = href.split('id=')[1].split('&')[0]
-                        torrent_url = f"https://linuxtracker.org/download.php?id={torrent_id}"
-                        logger.info(f"Found EndeavourOS torrent: {torrent_url}")
-                        return torrent_url
-                        
-        except Exception as e:
-            logger.error(f"Error finding EndeavourOS torrent: {e}")
-        
-        return None
+        super().__init__("EndeavourOS", "endeavouros")
+
+    def matches(self, title: str) -> bool:
+        return 'endeavour' in title
 
 
 class TransmissionTorrentManager:

@@ -1,3 +1,3 @@
 """Version information for Linux ISO Torrent Updater."""
 
-__version__ = "v1.0.4"
+__version__ = "v1.0.5"
