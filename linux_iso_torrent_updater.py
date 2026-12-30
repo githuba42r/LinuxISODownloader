@@ -4,9 +4,11 @@ Linux ISO Torrent Updater for Transmission
 Manages torrents for the latest CentOS, Debian, Ubuntu, and Arch Linux ISO images.
 """
 
+import copy
 import json
 import logging
 import os
+import re
 import sys
 import time
 import hashlib
@@ -93,23 +95,33 @@ class LinuxTrackerFinder(DistroTorrentFinder):
         """Return True if the lower-cased torrent name is the one we want."""
         raise NotImplementedError
 
+    def find_matches(self) -> List[Tuple[str, str]]:
+        """Return (title, download URL) for each matching result, in page order."""
+        response = requests.get(self.base_url, timeout=30)
+        if response.status_code != 200:
+            logger.warning(f"Could not access LinuxTracker for {self.name} torrents")
+            return []
+
+        soup = BeautifulSoup(response.text, 'html.parser')
+        found = []
+        for link in soup.select('a.torrent-name[href]'):
+            title = link.get_text(strip=True)
+            href = str(link['href'])
+            if self.matches(title.lower()) and href.startswith('/torrents/'):
+                found.append((title, f"{self.BASE}{href.rstrip('/')}/download/"))
+        return found
+
+    def pick(self, matches: List[Tuple[str, str]]) -> Tuple[str, str]:
+        """Choose among matches; by default the first (newest) result."""
+        return matches[0]
+
     def get_latest_torrent_url(self) -> Optional[str]:
         try:
-            response = requests.get(self.base_url, timeout=30)
-            if response.status_code != 200:
-                logger.warning(f"Could not access LinuxTracker for {self.name} torrents")
-                return None
-
-            soup = BeautifulSoup(response.text, 'html.parser')
-
-            for link in soup.select('a.torrent-name[href]'):
-                title = link.get_text(strip=True)
-                href = str(link['href'])
-                if self.matches(title.lower()) and href.startswith('/torrents/'):
-                    torrent_url = f"{self.BASE}{href.rstrip('/')}/download/"
-                    logger.info(f"Found {self.name} torrent on LinuxTracker: {title}")
-                    return torrent_url
-
+            matches = self.find_matches()
+            if matches:
+                title, torrent_url = self.pick(matches)
+                logger.info(f"Found {self.name} torrent on LinuxTracker: {title}")
+                return torrent_url
         except Exception as e:
             logger.error(f"Error finding {self.name} torrent: {e}")
 
@@ -423,6 +435,176 @@ class EndeavourOSTorrentFinder(LinuxTrackerFinder):
         return 'endeavour' in title
 
 
+# Distros defined as data rather than code. Each entry's "source" is one of:
+#   linuxtracker: search LinuxTracker.org for `query`; the first (newest) result
+#                 whose lower-cased name contains every `include` term and none
+#                 of the `exclude` terms wins.
+#   index:        fetch the page at `url` and take the highest-versioned link
+#                 whose href matches the regex `pattern`.
+#   url:          a fixed .torrent URL (e.g. a rolling "current" torrent).
+# `pick` (linuxtracker only): "newest" (default, first result) or "highest"
+# (highest version in the name).
+# `patterns` are the lower-cased substrings used to recognise the distro's
+# torrent in Transmission. `name`, `logo` and `color` are for the web UI.
+# Operators can add to, override or disable (`"enabled": false`) entries without
+# rebuilding the image via CUSTOM_DISTROS (JSON) or CUSTOM_DISTROS_FILE
+# (default /config/distros.json, then ~/.config/linux-iso-updater/distros.json).
+BUILTIN_DISTROS = {
+    'kali': {
+        'name': 'Kali Linux', 'source': 'index',
+        'url': 'https://cdimage.kali.org/current/',
+        'pattern': r'kali-linux-[\d.]+-installer-amd64\.iso\.torrent',
+        'patterns': ['kali-linux'],
+        'logo': 'https://cdn.simpleicons.org/kalilinux/557C94', 'color': '#557C94',
+    },
+    'opensuse': {
+        'name': 'openSUSE Tumbleweed', 'source': 'url',
+        'url': 'https://download.opensuse.org/tumbleweed/iso/openSUSE-Tumbleweed-DVD-x86_64-Current.iso.torrent',
+        'patterns': ['opensuse'],
+        'logo': 'https://cdn.simpleicons.org/opensuse/73BA25', 'color': '#73BA25',
+    },
+    'tails': {
+        'name': 'Tails', 'source': 'linuxtracker', 'query': 'tails-amd64',
+        'include': ['tails-amd64', '.iso'], 'patterns': ['tails'],
+        'logo': 'https://cdn.simpleicons.org/tails/56347C', 'color': '#56347C',
+    },
+    'proxmox': {
+        'name': 'Proxmox VE', 'source': 'linuxtracker', 'query': 'proxmox-ve',
+        'include': ['proxmox-ve', '.iso'], 'exclude': ['arm64'], 'patterns': ['proxmox-ve'],
+        'logo': 'https://cdn.simpleicons.org/proxmox/E57000', 'color': '#E57000',
+    },
+    'alpine': {
+        'name': 'Alpine Linux', 'source': 'linuxtracker', 'query': 'alpine-standard',
+        'include': ['alpine-standard', 'x86_64', '.iso'], 'patterns': ['alpine-standard'],
+        'logo': 'https://cdn.simpleicons.org/alpinelinux/0D597F', 'color': '#0D597F',
+    },
+    'cachyos': {
+        'name': 'CachyOS', 'source': 'linuxtracker', 'query': 'cachyos-desktop',
+        'include': ['cachyos-desktop', '.iso'], 'patterns': ['cachyos'],
+        'logo': 'https://cdn.simpleicons.org/cachyos/52B788', 'color': '#52B788',
+    },
+    'garuda': {
+        'name': 'Garuda Linux', 'source': 'linuxtracker', 'query': 'garuda-dr460nized',
+        'include': ['garuda-dr460nized-linux-garuda'], 'exclude': ['gaming'], 'patterns': ['garuda'],
+        'logo': 'https://cdn.simpleicons.org/garudalinux/5E3AA8', 'color': '#5E3AA8',
+    },
+    'truenas': {
+        'name': 'TrueNAS', 'source': 'linuxtracker', 'query': 'truenas',
+        'include': ['truenas', '.iso'], 'exclude': ['beta', 'rc'], 'patterns': ['truenas'],
+        'logo': 'https://cdn.simpleicons.org/truenas/0095D5', 'color': '#0095D5',
+    },
+    'gentoo': {
+        'name': 'Gentoo', 'source': 'linuxtracker', 'query': 'gentoo',
+        'include': ['gentoo', 'amd64'], 'patterns': ['gentoo'],
+        'logo': 'https://cdn.simpleicons.org/gentoo/54487A', 'color': '#54487A',
+    },
+    'nobara': {
+        'name': 'Nobara', 'source': 'linuxtracker', 'query': 'nobara',
+        'include': ['nobara', 'kde'], 'exclude': ['-nv-'], 'patterns': ['nobara'],
+        'logo': 'https://cdn.simpleicons.org/fedora/51A2DA', 'color': '#4F5D95',
+    },
+}
+
+
+def _natural_key(text: str):
+    """Sort key that orders embedded numbers numerically (2026.10 > 2026.9)."""
+    return [int(t) if t.isdigit() else t for t in re.findall(r'\d+|\D+', text)]
+
+
+class ConfigurableTorrentFinder(LinuxTrackerFinder):
+    """Finder driven by a distro definition dict (see BUILTIN_DISTROS)."""
+
+    def __init__(self, key: str, spec: Dict):
+        self.spec = spec
+        self.source = spec.get('source', 'linuxtracker')
+        super().__init__(spec.get('name', key), spec.get('query', key))
+        self.include = [t.lower() for t in spec.get('include', [])]
+        self.exclude = [t.lower() for t in spec.get('exclude', [])]
+
+    def matches(self, title: str) -> bool:
+        return (all(t in title for t in self.include) and
+                not any(t in title for t in self.exclude))
+
+    def pick(self, matches: List[Tuple[str, str]]) -> Tuple[str, str]:
+        # "highest" suits results that aren't listed newest-first (e.g. NixOS)
+        if self.spec.get('pick') == 'highest':
+            return max(matches, key=lambda m: _natural_key(m[0].lower()))
+        return matches[0]
+
+    def get_latest_torrent_url(self) -> Optional[str]:
+        if self.source == 'url':
+            return self.spec.get('url')
+        if self.source == 'index':
+            return self._find_in_index()
+        return super().get_latest_torrent_url()
+
+    def _find_in_index(self) -> Optional[str]:
+        try:
+            page_url = self.spec['url']
+            response = requests.get(page_url, timeout=30)
+            if response.status_code != 200:
+                logger.warning(f"Could not access {page_url} for {self.name} torrents")
+                return None
+            pattern = re.compile(self.spec['pattern'])
+            soup = BeautifulSoup(response.text, 'html.parser')
+            hrefs = [str(a['href']) for a in soup.find_all('a', href=True)
+                     if pattern.fullmatch(str(a['href']).rsplit('/', 1)[-1])]
+            if hrefs:
+                best = max(hrefs, key=_natural_key)
+                logger.info(f"Found {self.name} torrent: {best}")
+                return urljoin(page_url, best)
+        except Exception as e:
+            logger.error(f"Error finding {self.name} torrent: {e}")
+        return None
+
+
+def load_distro_definitions() -> Dict[str, Dict]:
+    """Merge built-in distro definitions with operator-supplied overrides.
+
+    Later sources win: built-ins, then the distros file, then CUSTOM_DISTROS.
+    An entry with "enabled": false removes that distro. Entries for a built-in
+    key are merged field-by-field, so e.g. {"alpine": {"include": [...]}} only
+    changes the match terms.
+    """
+    defs = copy.deepcopy(BUILTIN_DISTROS)
+    sources = []
+
+    candidates = [os.getenv('CUSTOM_DISTROS_FILE'), '/config/distros.json',
+                  os.path.expanduser('~/.config/linux-iso-updater/distros.json')]
+    for path in candidates:
+        if path and os.path.exists(path):
+            try:
+                with open(path, 'r') as f:
+                    sources.append((path, json.load(f)))
+                break
+            except Exception as e:
+                logger.warning(f"Failed to load distros file {path}: {e}")
+
+    env_json = os.getenv('CUSTOM_DISTROS')
+    if env_json:
+        try:
+            sources.append(('CUSTOM_DISTROS', json.loads(env_json)))
+        except Exception as e:
+            logger.warning(f"Failed to parse CUSTOM_DISTROS: {e}")
+
+    for origin, custom in sources:
+        if not isinstance(custom, dict):
+            logger.warning(f"Ignoring {origin}: expected a JSON object keyed by distro id")
+            continue
+        for key, spec in custom.items():
+            key = key.lower()
+            if not isinstance(spec, dict):
+                logger.warning(f"Ignoring distro '{key}' in {origin}: expected an object")
+            elif spec.get('enabled') is False:
+                defs[key] = {'disabled': True}
+            else:
+                merged = {**defs.get(key, {}), **spec}
+                merged.pop('disabled', None)
+                defs[key] = merged
+                logger.info(f"Loaded distro definition '{key}' from {origin}")
+    return defs
+
+
 class TransmissionTorrentManager:
     """Manage torrents in Transmission."""
     
@@ -454,6 +636,19 @@ class TransmissionTorrentManager:
             'zorin': ZorinOSTorrentFinder(),
             'endeavour': EndeavourOSTorrentFinder(),
         }
+        # Data-driven distros (built-in extras plus operator config); these can
+        # also override or disable the finders above.
+        self.distro_defs: Dict[str, Dict] = {}
+        self.extra_patterns: Dict[str, List[str]] = {}
+        for key, spec in load_distro_definitions().items():
+            if spec.get('disabled'):
+                self.distro_finders.pop(key, None)
+            elif 'source' in spec:
+                self.distro_defs[key] = spec
+                self.distro_finders[key] = ConfigurableTorrentFinder(key, spec)
+                self.extra_patterns[key] = [p.lower() for p in spec.get('patterns', [key])]
+            else:
+                logger.warning(f"Distro '{key}' has no 'source'; ignoring")
         
     def get_torrent_hash(self, torrent_url: str) -> Optional[str]:
         """Download torrent file and compute its hash for identification."""
@@ -507,7 +702,8 @@ class TransmissionTorrentManager:
                 'endeavour': ['endeavour', 'endeavouros'],
             }
             
-            patterns = name_patterns.get(distro_name.lower(), [distro_name])
+            patterns = (self.extra_patterns.get(distro_name.lower()) or
+                        name_patterns.get(distro_name.lower(), [distro_name]))
             
             for torrent in torrents:
                 torrent_name_lower = torrent.name.lower()
@@ -758,7 +954,6 @@ Environment Variables:
     )
     parser.add_argument(
         '--distro', '-d',
-        choices=['centos', 'debian', 'ubuntu', 'arch', 'raspberrypi'],
         help='Update specific distribution only (overrides config/env)'
     )
     parser.add_argument(

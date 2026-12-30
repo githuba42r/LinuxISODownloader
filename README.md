@@ -496,7 +496,31 @@ docker run -d \
 - **Frequency**: `1h`, `8h`, `1d`, `7d`, `14d`, `30d` (default: 1d)
 - **Time**: `HH:MM` in 24-hour format for daily+ frequencies (default: 02:00)
 - **Distributions**: Comma-separated list to select by default in web UI
-- **Default distros**: debian,ubuntu,arch,centos,raspberrypi,mint,fedora,popos,rocky,alma,manjaro,elementary,zorin,endeavour
+- **Default distros**: debian,ubuntu,arch,centos,raspberrypi,mint,fedora,popos,rocky,alma,manjaro,elementary,zorin,endeavour,kali,opensuse,tails,proxmox,alpine,cachyos,garuda,truenas,gentoo,nobara
+
+### Adding or Changing Distros Without Rebuilding
+
+Kali, openSUSE Tumbleweed, Tails, Proxmox VE, Alpine, CachyOS, Garuda, TrueNAS, Gentoo and Nobara are defined as data (`BUILTIN_DISTROS` in `linux_iso_torrent_updater.py`), and you can add, change or disable any distro through configuration alone. Set `CUSTOM_DISTROS` to a JSON object, or mount a file at `/config/distros.json` (or point `CUSTOM_DISTROS_FILE` at one). Entries for an existing key are merged field by field, and `"enabled": false` removes a distro.
+
+```json
+{
+  "mxlinux": {
+    "name": "MX Linux", "source": "linuxtracker", "query": "mx-linux",
+    "include": ["mx-", "x64"], "exclude": ["beta"], "patterns": ["mx-"]
+  },
+  "alpine": { "include": ["alpine-standard", "aarch64", ".iso"] },
+  "tails": { "enabled": false }
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `source` | `linuxtracker` (search LinuxTracker.org for `query`), `index` (scrape the page at `url` for the highest-versioned link matching regex `pattern`) or `url` (a fixed `.torrent` URL) |
+| `include` / `exclude` | LinuxTracker only: lower-case terms a torrent name must / must not contain. The newest matching result wins, or the highest version if `"pick": "highest"` |
+| `patterns` | Substrings that identify the distro's torrent already in Transmission |
+| `name`, `logo`, `color` | Web UI display |
+
+Add the new distro's id to `SELECT_DISTROS` to have it selected in the web UI. With no distros configured, the command-line tool updates every available distro, including these.
 
 The scheduler runs in the background and automatically checks for new torrents based on the configured frequency.
 

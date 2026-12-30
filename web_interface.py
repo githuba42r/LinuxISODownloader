@@ -144,6 +144,12 @@ def get_torrent_status() -> List[Dict]:
                     distro = distro_name
                     break
             
+            if not distro and manager:
+                for distro_name, patterns in manager.extra_patterns.items():
+                    if any(pattern in torrent.name.lower() for pattern in patterns):
+                        distro = distro_name
+                        break
+
             if distro:
                 # Map transmission-rpc status string to status code
                 status_map = {
@@ -872,6 +878,17 @@ def api_distros():
         }
     }
     
+    # Data-driven distros (built-in extras and operator config)
+    for distro_id, spec in (manager.distro_defs if manager else {}).items():
+        distro_info[distro_id] = {
+            'id': distro_id,
+            'name': spec.get('name', distro_id),
+            'logo': spec.get('logo', ''),
+            'color': spec.get('color', '#666666')
+        }
+    for distro_id in [d for d in distro_info if manager and d not in manager.distro_finders]:
+        del distro_info[distro_id]
+
     # Get default selected distros from scheduled config
     # If no scheduled distros configured, default to all
     default_selected = scheduled_distros if scheduled_distros else list(distro_info.keys())
